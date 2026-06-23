@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.log
+*.tmp
+backups/
+state_5.sqlite*
+.codex-global-state.json
+session-*.jsonl
+.env
+.env.*
+!.env.example
