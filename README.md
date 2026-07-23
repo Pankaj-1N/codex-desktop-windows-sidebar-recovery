@@ -57,6 +57,12 @@ The working repair ended up needing multiple independent layers:
 
 Open PowerShell in the repository folder.
 
+### Agent assisted recovery
+
+If you want another agentic AI to run the recovery for you, paste this file into that agent and ask it to follow the steps exactly:
+
+[Agent recovery instructions](docs/agent-recovery-instructions.md)
+
 ### 1. Dry run
 
 ```powershell
@@ -176,6 +182,7 @@ This tool rebuilds that format and the related project registry together.
 ## Documentation
 
 - [Detailed recovery guide](docs/recovery-guide.md)
+- [Agent recovery instructions](docs/agent-recovery-instructions.md)
 - [How the repair works](docs/how-it-works.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Publishing this repository](docs/publishing-guide.md)
