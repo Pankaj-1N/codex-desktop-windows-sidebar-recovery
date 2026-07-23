@@ -13,6 +13,7 @@ import sys
 import time
 import uuid
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -23,6 +24,7 @@ STALE_LEGACY_KEYS = (
     "saved-project-roots",
     "sidebar-chat-thread-order",
 )
+PROJECT_SIDEBAR_PREFERENCES_KEY = "flat-project-sidebar-preferences-v1"
 
 
 def normalize_windows_path(value: str | None) -> str:
@@ -45,6 +47,16 @@ def is_codex_worktree(value: str) -> bool:
 
 def project_name(root: str) -> str:
     return Path(root).name or root
+
+
+def recovered_project_name(root: str) -> str:
+    """Return the display name for a recovered project root.
+
+    The sidebar state can retain stale names from a temporary Codex worktree or
+    from a previous project registry rebuild. The recovered writable root is the
+    authoritative source for the rebuilt project name.
+    """
+    return project_name(root)
 
 
 def git_common_root(worktree: str) -> str | None:
@@ -208,6 +220,19 @@ def valid_sidebar_orders(value: Any) -> dict[str, dict[str, Any]]:
     return result
 
 
+def force_project_sidebar_mode(state: dict[str, Any]) -> None:
+    persisted = state.get("electron-persisted-atom-state")
+    if not isinstance(persisted, dict):
+        persisted = {}
+        state["electron-persisted-atom-state"] = persisted
+    persisted[PROJECT_SIDEBAR_PREFERENCES_KEY] = {
+        "chatSortMode": "priority",
+        "initialized": True,
+        "mode": "project",
+        "projectSortMode": "priority",
+    }
+
+
 def build_recovery(state: dict[str, Any], real: list[sqlite3.Row]) -> tuple[dict[str, Any], dict[str, Any]]:
     projectless_ids = {
         thread_id
@@ -253,7 +278,7 @@ def build_recovery(state: dict[str, Any], real: list[sqlite3.Row]) -> tuple[dict
         existing = local_projects.get(project_id)
         local_projects[project_id] = {
             "id": project_id,
-            "name": (existing or {}).get("name") or project_name(root),
+            "name": recovered_project_name(root),
             "createdAt": (existing or {}).get("createdAt", now_ms),
             "updatedAt": now_ms,
         }
@@ -307,6 +332,7 @@ def build_recovery(state: dict[str, Any], real: list[sqlite3.Row]) -> tuple[dict
     recovered["thread-workspace-root-hints"] = workspace_hints
     recovered["project-order"] = project_order
     recovered.setdefault("pinned-project-ids", [])
+    force_project_sidebar_mode(recovered)
     for key in STALE_LEGACY_KEYS:
         recovered.pop(key, None)
 
@@ -362,6 +388,9 @@ def create_backup(
         conn.backup(backup_conn)
     finally:
         backup_conn.close()
+    session_index_path = codex_home / "session_index.jsonl"
+    if session_index_path.is_file():
+        shutil.copy2(session_index_path, backup_dir / "session_index.jsonl")
     manifest = {
         "format_version": 1,
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -390,6 +419,62 @@ def atomic_write_json(path: Path, value: dict[str, Any]) -> None:
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def session_index_timestamp(row: sqlite3.Row) -> str:
+    updated_ms = updated_value(row)
+    return datetime.fromtimestamp(updated_ms / 1000, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def repair_session_index(codex_home: Path, real: list[sqlite3.Row]) -> int:
+    """Ensure the sidebar's lightweight session index contains active real threads."""
+    session_index_path = codex_home / "session_index.jsonl"
+    existing_lines = []
+    existing_ids: set[str] = set()
+
+    if session_index_path.is_file():
+        existing_lines = session_index_path.read_text(encoding="utf-8").splitlines()
+        for line in existing_lines:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            thread_id = entry.get("id") if isinstance(entry, dict) else None
+            if isinstance(thread_id, str):
+                existing_ids.add(thread_id)
+
+    new_lines = []
+    for row in sorted(real, key=updated_value):
+        thread_id = row["id"]
+        if thread_id in existing_ids:
+            continue
+        new_lines.append(
+            json.dumps(
+                {
+                    "id": thread_id,
+                    "thread_name": row["title"] or thread_id,
+                    "updated_at": session_index_timestamp(row),
+                },
+                ensure_ascii=False,
+            )
+        )
+
+    if not new_lines:
+        return 0
+
+    session_index_path.parent.mkdir(parents=True, exist_ok=True)
+    temp = session_index_path.with_suffix(session_index_path.suffix + ".windows-recovery.tmp")
+    try:
+        content_lines = existing_lines + new_lines
+        with temp.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n".join(content_lines))
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, session_index_path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return len(new_lines)
 
 
 def apply_pin_options(
@@ -449,6 +534,7 @@ def recover(
 
         backup_dir = create_backup(conn, state_path, codex_home, summary)
         atomic_write_json(state_path, recovered_state)
+        summary["session_index_entries_added"] = repair_session_index(codex_home, real)
         checked = load_state(state_path)
         validate_recovered_state(checked, project_summary["assigned_threads"])
         summary["backup"] = str(backup_dir)
@@ -479,6 +565,7 @@ def print_human(summary: dict[str, Any]) -> None:
     else:
         print(f"backup: {summary['backup']}")
         print(f"pinned_threads_after: {summary['pinned_threads_after']}")
+        print(f"session_index_entries_added: {summary['session_index_entries_added']}")
         print("result: recovery applied")
 
 

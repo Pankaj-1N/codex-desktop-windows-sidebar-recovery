@@ -38,12 +38,25 @@ function Find-Python {
     throw "Python 3.10+ with sqlite3 was not found. Install Python from python.org, then retry."
 }
 
+function Get-CodexDesktopProcess {
+    Get-CimInstance Win32_Process | Where-Object {
+        (
+            $_.Name -ieq "ChatGPT.exe" -and
+            ($_.CommandLine -match "OpenAI\.Codex|\\Codex\\web\\Codex|prod=Codex")
+        ) -or
+        $_.Name -ieq "Codex.exe" -or (
+            $_.Name -ieq "codex.exe" -and
+            ($_.CommandLine -match "app-server|OpenAI\.Codex|WindowsApps|resources\\codex\.exe")
+        )
+    }
+}
+
 function Wait-ForCodexExit {
     while ($true) {
-        $running = Get-Process -Name Codex -ErrorAction SilentlyContinue
+        $running = @(Get-CodexDesktopProcess)
         if (-not $running) {
             Start-Sleep -Seconds 2
-            if (-not (Get-Process -Name Codex -ErrorAction SilentlyContinue)) {
+            if (-not @(Get-CodexDesktopProcess)) {
                 return
             }
         }
@@ -56,7 +69,7 @@ if ($UnpinAll -and $PinRecent -gt 0) {
 }
 
 if ($Apply) {
-    $codexRunning = [bool](Get-Process -Name Codex -ErrorAction SilentlyContinue)
+    $codexRunning = [bool]@(Get-CodexDesktopProcess)
     if ($codexRunning -and $WaitForExit) {
         Write-Host "Codex Desktop is running. This window will wait; use File > Exit in Codex." -ForegroundColor Yellow
         Wait-ForCodexExit
